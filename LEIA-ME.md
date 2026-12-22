@@ -79,8 +79,8 @@ No Mac: Chrome (menu ⋮ → Transmitir, guardar e partilhar → Instalar págin
 - **✎ Editar** (fundo laranja às riscas, “MODO EDIÇÃO”, pads a abanar): toque = editar (nunca toca);
   manter ~¼ s e arrastar = mudar de lugar (no Mac basta arrastar) — também os separadores das setlists, para mudar
   a ordem das setlists. A música que está a tocar não é afetada.
-- **− ▦ +** (ao lado do volume): tamanho dos pads — 3 passos mais pequenos (até 50%, para ecrãs pequenos), o normal e
-  4 maiores (até ao dobro). Fica guardado.
+- **Dois desenhos de pads** (pequeno com − e grande com +, à esquerda do volume): tamanho dos pads em **7 níveis** —
+  3 abaixo do padrão e 3 acima, sempre na mesma proporção (de metade ao dobro). A largura ajusta-se para encher o ecrã.
 - **Nomes compridos**: o nome aparece completo — a letra encolhe o necessário para caber no pad (até 65% do
   tamanho normal, nunca abaixo de 12 px). Só se nem assim couber é que termina em “…”; nesse caso aumenta os pads.
 - **⋯**: dois separadores — **Instruções** (toques nos pads, cores e sinais, controlos e gestos) e **Definições**, com três partes — **Definições** (opções de ligar/desligar,
@@ -202,11 +202,11 @@ No Mac: Chrome (menu ⋮ → Transmitir, guardar e partilhar → Instalar págin
 - ⋯ → Definições → Informação → **Ligação ao servidor** mostra até quando a app funciona sem nova ligação.
 
 ## Ganho extra (v1.4.1)
-- ⋯ → **Definições** → **Ganho extra**: **Não** (por omissão), **+2**, **+4** ou **+6 dB**. Põe o som mais forte do que o
+- ⋯ → **Definições** → **Ganho extra**: barra de **0** (por omissão) a **+6 dB**, de 1 em 1. Põe o som mais forte do que o
   volume a 100%. Vale para todas as músicas, fica guardado no aparelho e pode mudar-se com música a tocar.
 - Um limitador segura os picos para o som não distorcer. Numa música que já venha muito alta de origem, o ganho nota-se
   menos e o som fica mais comprimido: usa o valor mais baixo que chegue.
-- Em **Não**, o som sai exatamente como antes (não passa pelo limitador).
+- Em **0**, o som sai exatamente como antes (não passa pelo limitador).
 
 ## Ganho por pad (v1.4.2)
 - No editor do pad, por baixo do Volume, a barra **Ganho** (0 a **+6 dB**) põe só essa música mais forte. Começa em 0 em

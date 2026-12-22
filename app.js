@@ -10,8 +10,8 @@
 
 // ---------- Constantes ----------
 
-const APP_VERSION = 92;        // n.º interno: aumentar junto com CACHE em sw.js a cada versão publicada
-const APP_LABEL = '1.4.2';      // versão visível: cada número vai de 0 a 9 (1.0.9 → 1.1.0 … 1.9.9 → 2.0.0)
+const APP_VERSION = 93;        // n.º interno: aumentar junto com CACHE em sw.js a cada versão publicada
+const APP_LABEL = '1.4.3';      // versão visível: cada número vai de 0 a 9 (1.0.9 → 1.1.0 … 1.9.9 → 2.0.0)
 
 const COLORS = {
   red: '#e5484d', orange: '#f76b15', yellow: '#d39b0b', green: '#30a46c', teal: '#12a594',
@@ -39,13 +39,14 @@ const T = (pt, en) => (LANG === 'en' ? en : pt);
 
 // ---------- Estado ----------
 
-const state = { version: 3, pads: [], setlists: [], masterVolume: 1, padSizeIdx: 3, played: [], pulseLight: false, importConfirm: true, boostDb: 0 };
+const state = { version: 4, pads: [], setlists: [], masterVolume: 1, padSizeIdx: 3, played: [], pulseLight: false, importConfirm: true, boostDb: 0 };
 
 // Ganho extra à saída (⋯ → Definições), em dB. 0 = desligado: o som sai sem passar pelo limitador.
-const BOOSTS = [0, 2, 4, 6];
+const BOOST_MAX = 6;
 const PAD_GAIN_MAX = 6; // ganho máximo de cada pad (dB); soma-se ao ganho extra geral
-// Tamanho dos pads: 3 passos mais pequenos (até 50%), o normal (1) e 4 maiores (até ao dobro).
-const PAD_SIZES = [0.5, 0.67, 0.83, 1, 1.25, 1.5, 1.75, 2];
+// Tamanho dos pads: 7 níveis — 3 abaixo e 3 acima do padrão. Cada passo é sempre a mesma proporção
+// (±26%, ou seja, 2^(1/3)): três passos para baixo dão metade, três para cima dão o dobro.
+const PAD_SIZES = [-3, -2, -1, 0, 1, 2, 3].map((n) => 2 ** (n / 3));
 const PAD_SIZE_NORMAL = 3;
 
 const ui = {
@@ -147,10 +148,12 @@ async function loadLibrary() {
     state.masterVolume = data.masterVolume ?? 1;
     state.pulseLight = !!data.pulseLight;
     state.importConfirm = data.importConfirm ?? true;
-    state.boostDb = BOOSTS.includes(data.boostDb) ? data.boostDb : 0;
+    state.boostDb = clamp(Math.round(Number(data.boostDb) || 0), 0, BOOST_MAX);
     // versões anteriores guardavam "padSize" (0 = normal … 4 = dobro)
     state.padSizeIdx = data.padSizeIdx != null ? Number(data.padSizeIdx)
       : PAD_SIZE_NORMAL + (Number(data.padSize) || 0);
+    // Até à versão 3 havia 8 tamanhos (…, 125%, 150%, 175%, 200%): passa para o mais próximo dos 7.
+    if (!(data.version >= 4)) state.padSizeIdx = [0, 1, 2, 3, 4, 5, 5, 6][clamp(state.padSizeIdx, 0, 7)] ?? PAD_SIZE_NORMAL;
     state.padSizeIdx = clamp(state.padSizeIdx, 0, PAD_SIZES.length - 1);
     // Versão 1 usava 2 s de fade-out por omissão; passa para 5 s.
     if (!data.version || data.version < 2) {
@@ -184,7 +187,7 @@ function normalize() {
     if (!used.has(p.id)) state.setlists[0].items.push({ id: uid(), padId: p.id });
   }
   if (!setlistById(ui.view)) ui.view = state.setlists[0].id;
-  state.version = 3;
+  state.version = 4;
 }
 
 let saveTimer = null;
@@ -945,7 +948,7 @@ function rampBoost(p, value, secs) {
 
 /** Muda o ganho extra (também com música a tocar: transição curta, sem estalos). */
 function setBoost(db) {
-  if (!BOOSTS.includes(db)) return;
+  db = clamp(Math.round(Number(db) || 0), 0, BOOST_MAX);
   state.boostDb = db;
   save();
   const b = audio.boost;
@@ -1479,6 +1482,7 @@ function crowdEq(pad) {
 }
 
 /** Volume que o pad deve ter agora (normal, ou com o modo Público). */
+const dbText = (db) => (db > 0 ? '+' : '') + db + ' dB';
 const padGainDb = (pad) => clamp(Number(pad && pad.gainDb) || 0, 0, PAD_GAIN_MAX);
 const targetVolume = (v, pad) => (pad ? pad.volume * 10 ** (padGainDb(pad) / 20) : 1) * (v && v.crowd ? crowdEq(pad).level : 1);
 
@@ -1785,6 +1789,7 @@ async function clearSetlist(sid) {
 function applyPadSize() {
   const i = clamp(Number(state.padSizeIdx ?? PAD_SIZE_NORMAL), 0, PAD_SIZES.length - 1);
   document.documentElement.style.setProperty('--ps', PAD_SIZES[i]);
+  document.body.classList.toggle('pads-xs', i <= 2); // pads abaixo do padrão: arrumação compacta
   fitNames();
   $('#size-minus').disabled = i === 0;
   $('#size-plus').disabled = i === PAD_SIZES.length - 1;
@@ -1794,6 +1799,8 @@ function changePadSize(delta) {
   state.padSizeIdx = clamp(Number(state.padSizeIdx ?? PAD_SIZE_NORMAL) + delta, 0, PAD_SIZES.length - 1);
   applyPadSize();
   save();
+  const n = state.padSizeIdx - PAD_SIZE_NORMAL;
+  toast(T('Tamanho dos pads: ', 'Pad size: ') + (n === 0 ? T('padrão', 'default') : (n > 0 ? '+' : '−') + Math.abs(n)), 1200);
 }
 
 /**
@@ -2933,7 +2940,7 @@ function openEditor(padId, ctx, group = null) {
   const outputs = () => {
     const out = (k, txt) => { d.querySelector(`[data-out="${k}"]`).textContent = mixed(k) ? T('vários', 'mixed') : txt; };
     out('volume', Math.round(pad.volume * 100) + '%');
-    out('gainDb', (padGainDb(pad) > 0 ? '+' : '') + padGainDb(pad) + ' dB');
+    out('gainDb', dbText(padGainDb(pad)));
     out('crowdVolume', `${T('médios', 'mids')} ${Math.round(crowdEq(pad).mid)} dB`);
     out('speed', Math.round((pad.speed || 1) * 100) + '%');
     const pt = Number(pad.pitch) || 0;
@@ -3232,8 +3239,8 @@ function helpHTML() {
     ]),
     sec('Top bar', [
       ['Tabs', 'Setlists, with number of songs and duration. The green light on a tab shows where something is playing.'],
-      ['− ▦ +', 'Pad size.'],
-      ['🔊', 'Master volume. If 100% is not enough, ⋯ → Settings → Extra gain adds 2, 4 or 6 dB to every song. For a single song, use Gain in the pad editor (up to 6 dB); the two add up.'],
+      [`<span class="help-sz">${$('#size-minus').innerHTML}${$('#size-plus').innerHTML}</span>`, 'Pad size, smaller or bigger: 3 steps below the default and 3 above.'],
+      ['🔊', 'Master volume. If 100% is not enough, ⋯ → Settings → Extra gain adds up to 6 dB to every song. For a single song, use Gain in the pad editor (up to 6 dB); the two add up.'],
       ['✎ Edit', 'Edit mode: tap opens the editor; hold and drag reorders pads and tabs. The circle in the corner of each pad selects several: with pads selected, tapping one of them (or “Options…”) opens the same pad editor, applied to all (what differs shows as “mixed”), with move, copy and remove.'],
       ['⟳ Update', 'Appears when there is a new version (only updates with nothing playing).'],
     ]),
@@ -3286,8 +3293,8 @@ function helpHTML() {
     ]),
     sec('Barra de cima', [
       ['Separadores', 'Setlists, com nº de músicas e duração. A luz verde no separador mostra onde está a tocar.'],
-      ['− ▦ +', 'Tamanho dos pads.'],
-      ['🔊', 'Volume geral. Se 100% não chegar, ⋯ → Definições → Ganho extra soma 2, 4 ou 6 dB a todas as músicas. Para uma só música, usa o Ganho no editor do pad (até 6 dB); os dois somam-se.'],
+      [`<span class="help-sz">${$('#size-minus').innerHTML}${$('#size-plus').innerHTML}</span>`, 'Tamanho dos pads, mais pequenos ou maiores: 3 passos abaixo do padrão e 3 acima.'],
+      ['🔊', 'Volume geral. Se 100% não chegar, ⋯ → Definições → Ganho extra soma até 6 dB a todas as músicas. Para uma só música, usa o Ganho no editor do pad (até 6 dB); os dois somam-se.'],
       ['✎ Editar', 'Modo edição: toque abre o editor; manter e arrastar muda a ordem dos pads e dos separadores. O círculo no canto de cada pad seleciona vários: com pads selecionados, tocar num deles (ou em “Opções…”) abre o mesmo editor de um pad, aplicado a todos (o que difere aparece como “vários”), com mover, copiar e retirar.'],
       ['⟳ Atualizar', 'Aparece quando há uma versão nova (só atualiza com nada a tocar).'],
     ]),
@@ -3350,9 +3357,7 @@ async function openMenu() {
         <div class="set-row lang-row">
           <span class="set-text"><strong>${T('Ganho extra', 'Extra gain')}</strong>
             <small>${T('Som mais forte do que o volume a 100%, com proteção contra distorção. Vale para todas as músicas.', 'Louder than the volume at 100%, with protection against distortion. Applies to every song.')}</small></span>
-          <div class="set-tabs lang-seg" role="radiogroup" aria-label="${T('Ganho extra', 'Extra gain')}">
-            ${BOOSTS.map((db) => `<button type="button" role="radio" data-boost="${db}" class="${db === state.boostDb ? 'sel' : ''}" aria-checked="${db === state.boostDb}">${db ? `+${db} dB` : T('Não', 'Off')}</button>`).join('')}
-          </div>
+          <span class="set-range"><input type="range" name="boostDb" min="0" max="${BOOST_MAX}" step="1" value="${state.boostDb}" aria-label="${T('Ganho extra', 'Extra gain')}"><output data-out="boostDb">${dbText(state.boostDb)}</output></span>
         </div>
         <label class="set-toggle">
           <span class="set-text"><strong>${T('Luz ao ritmo da música', 'Light to the beat')}</strong>
@@ -3407,6 +3412,11 @@ async function openMenu() {
       </div>
     </form>`;
 
+  d.oninput = (e) => {
+    if (e.target.name !== 'boostDb') return;
+    setBoost(e.target.value);
+    d.querySelector('[data-out="boostDb"]').textContent = dbText(state.boostDb);
+  };
   d.onchange = (e) => {
     const t = e.target;
     if (t.name === 'pulseLight') {
@@ -3431,12 +3441,6 @@ async function openMenu() {
     if (tb) { showTab(tb.dataset.tab); return; }
     const lb = e.target.closest('[data-lang]');
     if (lb) { if (lb.dataset.lang !== LANG) { setLanguage(lb.dataset.lang); openMenu(); } return; }
-    const gb = e.target.closest('[data-boost]');
-    if (gb) {
-      setBoost(Number(gb.dataset.boost));
-      d.querySelectorAll('[data-boost]').forEach((x) => { x.classList.toggle('sel', x === gb); x.setAttribute('aria-checked', x === gb); });
-      return;
-    }
     const b = e.target.closest('[data-set]');
     if (!b) return;
     switch (b.dataset.set) {
