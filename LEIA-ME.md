@@ -200,3 +200,10 @@ No Mac: Chrome (menu ⋮ → Transmitir, guardar e partilhar → Instalar págin
 - Ecrã de bloqueio: **Tentar de novo** (volta a perguntar ao servidor) e, nesta primeira versão, **⟳ Atualizar app**
   (vai buscar a versão mais recente sem reinstalar). As músicas e setlists continuam guardadas.
 - ⋯ → Definições → Informação → **Ligação ao servidor** mostra até quando a app funciona sem nova ligação.
+
+## Ganho extra (v1.4.1)
+- ⋯ → **Definições** → **Ganho extra**: **Não** (por omissão), **+2**, **+4** ou **+6 dB**. Põe o som mais forte do que o
+  volume a 100%. Vale para todas as músicas, fica guardado no aparelho e pode mudar-se com música a tocar.
+- Um limitador segura os picos para o som não distorcer. Numa música que já venha muito alta de origem, o ganho nota-se
+  menos e o som fica mais comprimido: usa o valor mais baixo que chegue.
+- Em **Não**, o som sai exatamente como antes (não passa pelo limitador).

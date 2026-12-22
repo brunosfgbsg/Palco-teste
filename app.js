@@ -10,8 +10,8 @@
 
 // ---------- Constantes ----------
 
-const APP_VERSION = 90;        // n.º interno: aumentar junto com CACHE em sw.js a cada versão publicada
-const APP_LABEL = '1.4.0';      // versão visível: cada número vai de 0 a 9 (1.0.9 → 1.1.0 … 1.9.9 → 2.0.0)
+const APP_VERSION = 91;        // n.º interno: aumentar junto com CACHE em sw.js a cada versão publicada
+const APP_LABEL = '1.4.1';      // versão visível: cada número vai de 0 a 9 (1.0.9 → 1.1.0 … 1.9.9 → 2.0.0)
 
 const COLORS = {
   red: '#e5484d', orange: '#f76b15', yellow: '#d39b0b', green: '#30a46c', teal: '#12a594',
@@ -39,7 +39,10 @@ const T = (pt, en) => (LANG === 'en' ? en : pt);
 
 // ---------- Estado ----------
 
-const state = { version: 3, pads: [], setlists: [], masterVolume: 1, padSizeIdx: 3, played: [], pulseLight: false, importConfirm: true };
+const state = { version: 3, pads: [], setlists: [], masterVolume: 1, padSizeIdx: 3, played: [], pulseLight: false, importConfirm: true, boostDb: 0 };
+
+// Ganho extra à saída (⋯ → Definições), em dB. 0 = desligado: o som sai sem passar pelo limitador.
+const BOOSTS = [0, 2, 4, 6];
 // Tamanho dos pads: 3 passos mais pequenos (até 50%), o normal (1) e 4 maiores (até ao dobro).
 const PAD_SIZES = [0.5, 0.67, 0.83, 1, 1.25, 1.5, 1.75, 2];
 const PAD_SIZE_NORMAL = 3;
@@ -143,6 +146,7 @@ async function loadLibrary() {
     state.masterVolume = data.masterVolume ?? 1;
     state.pulseLight = !!data.pulseLight;
     state.importConfirm = data.importConfirm ?? true;
+    state.boostDb = BOOSTS.includes(data.boostDb) ? data.boostDb : 0;
     // versões anteriores guardavam "padSize" (0 = normal … 4 = dobro)
     state.padSizeIdx = data.padSizeIdx != null ? Number(data.padSizeIdx)
       : PAD_SIZE_NORMAL + (Number(data.padSize) || 0);
@@ -838,7 +842,7 @@ function unlockAudio(e) {
   audio.analyser = audio.ctx.createAnalyser();
   audio.analyser.fftSize = 1024;
   audio.master.connect(audio.analyser);
-  audio.analyser.connect(audio.ctx.destination);
+  buildBoost(audio.analyser);
   audio.ctx.onstatechange = () => {
     if (!audio.ctx) return;
     if (audio.ctx.state !== 'running') audio.diag.interrupted++;
@@ -876,6 +880,60 @@ function unlockAudio(e) {
   audio.ctx.resume().catch(() => {});
   requestWakeLock();
   schedulePreload();
+}
+
+/**
+ * Ganho extra: dois caminhos entre o volume geral e a saída.
+ *  - direto (ganho extra desligado): o som sai exatamente como antes;
+ *  - com ganho: ganho → limitador → proteção final. O limitador segura os picos perto do máximo
+ *    e a proteção arredonda o que lhe escapar (ataques muito rápidos), para nunca cortar a direito.
+ */
+function buildBoost(from) {
+  const ctx = audio.ctx;
+  const dry = ctx.createGain();
+  const wet = ctx.createGain();
+  const pre = ctx.createGain();
+  const lim = ctx.createDynamicsCompressor();
+  const LIMIT = -1, RATIO = 20;
+  lim.threshold.value = LIMIT; lim.knee.value = 0; lim.ratio.value = RATIO;
+  lim.attack.value = 0.002; lim.release.value = 0.15;
+  // O compressor do browser soma sozinho um ganho de compensação (norma Web Audio: 60% da redução
+  // a 0 dB); desconta-se aqui, para +N dB serem mesmo N dB. O /2 é a escala da curva abaixo.
+  const makeupDb = -0.6 * LIMIT * (1 - 1 / RATIO);
+  const post = ctx.createGain();
+  post.gain.value = 10 ** (-makeupDb / 20) / 2;
+  const clip = ctx.createWaveShaper();
+  const N = 4097, K = 0.9, curve = new Float32Array(N); // igual até 0,9; daí para cima arredonda até 1
+  for (let i = 0; i < N; i++) {
+    const x = (i / (N - 1) * 2 - 1) * 2, a = Math.abs(x);
+    curve[i] = a <= K ? x : Math.sign(x) * (K + (1 - K) * Math.tanh((a - K) / (1 - K)));
+  }
+  clip.curve = curve;
+  from.connect(dry); dry.connect(ctx.destination);
+  from.connect(pre); pre.connect(lim); lim.connect(post); post.connect(clip); clip.connect(wet); wet.connect(ctx.destination);
+  const on = state.boostDb > 0;
+  dry.gain.value = on ? 0 : 1;
+  wet.gain.value = on ? 1 : 0;
+  pre.gain.value = 10 ** (state.boostDb / 20);
+  audio.boost = { dry, wet, pre };
+}
+
+/** Muda o ganho extra (também com música a tocar: transição curta, sem estalos). */
+function setBoost(db) {
+  if (!BOOSTS.includes(db)) return;
+  state.boostDb = db;
+  save();
+  const b = audio.boost;
+  if (!b || !audio.ctx) return;
+  const on = db > 0;
+  const t = audio.ctx.currentTime;
+  for (const [p, value] of [[b.pre.gain, 10 ** (db / 20)], [b.dry.gain, on ? 0 : 1], [b.wet.gain, on ? 1 : 0]]) {
+    try {
+      p.cancelScheduledValues(0);
+      p.setValueAtTime(p.value, t);
+      p.linearRampToValueAtTime(value, t + 0.1);
+    } catch { p.value = value; }
+  }
 }
 
 function acquireSlot(avoid = null) {
@@ -950,6 +1008,7 @@ function teardownAudio() {
   try { audio.ctx && audio.ctx.close(); } catch {}
   audio.ctx = null;
   audio.master = null;
+  audio.boost = null;
   audio.pool = [];
   audio.unlocked = false;
   audio.needsRebuild = false;
@@ -3150,7 +3209,7 @@ function helpHTML() {
     sec('Top bar', [
       ['Tabs', 'Setlists, with number of songs and duration. The green light on a tab shows where something is playing.'],
       ['− ▦ +', 'Pad size.'],
-      ['🔊', 'Master volume.'],
+      ['🔊', 'Master volume. If 100% is not enough, ⋯ → Settings → Extra gain adds 2, 4 or 6 dB.'],
       ['✎ Edit', 'Edit mode: tap opens the editor; hold and drag reorders pads and tabs. The circle in the corner of each pad selects several: with pads selected, tapping one of them (or “Options…”) opens the same pad editor, applied to all (what differs shows as “mixed”), with move, copy and remove.'],
       ['⟳ Update', 'Appears when there is a new version (only updates with nothing playing).'],
     ]),
@@ -3204,7 +3263,7 @@ function helpHTML() {
     sec('Barra de cima', [
       ['Separadores', 'Setlists, com nº de músicas e duração. A luz verde no separador mostra onde está a tocar.'],
       ['− ▦ +', 'Tamanho dos pads.'],
-      ['🔊', 'Volume geral.'],
+      ['🔊', 'Volume geral. Se 100% não chegar, ⋯ → Definições → Ganho extra soma 2, 4 ou 6 dB.'],
       ['✎ Editar', 'Modo edição: toque abre o editor; manter e arrastar muda a ordem dos pads e dos separadores. O círculo no canto de cada pad seleciona vários: com pads selecionados, tocar num deles (ou em “Opções…”) abre o mesmo editor de um pad, aplicado a todos (o que difere aparece como “vários”), com mover, copiar e retirar.'],
       ['⟳ Atualizar', 'Aparece quando há uma versão nova (só atualiza com nada a tocar).'],
     ]),
@@ -3262,6 +3321,13 @@ async function openMenu() {
           <div class="set-tabs lang-seg" role="radiogroup" aria-label="Idioma · Language">
             <button type="button" role="radio" data-lang="pt" class="${LANG === 'pt' ? 'sel' : ''}" aria-checked="${LANG === 'pt'}">Português</button>
             <button type="button" role="radio" data-lang="en" class="${LANG === 'en' ? 'sel' : ''}" aria-checked="${LANG === 'en'}">English</button>
+          </div>
+        </div>
+        <div class="set-row lang-row">
+          <span class="set-text"><strong>${T('Ganho extra', 'Extra gain')}</strong>
+            <small>${T('Som mais forte do que o volume a 100%, com proteção contra distorção. Vale para todas as músicas.', 'Louder than the volume at 100%, with protection against distortion. Applies to every song.')}</small></span>
+          <div class="set-tabs lang-seg" role="radiogroup" aria-label="${T('Ganho extra', 'Extra gain')}">
+            ${BOOSTS.map((db) => `<button type="button" role="radio" data-boost="${db}" class="${db === state.boostDb ? 'sel' : ''}" aria-checked="${db === state.boostDb}">${db ? `+${db} dB` : T('Não', 'Off')}</button>`).join('')}
           </div>
         </div>
         <label class="set-toggle">
@@ -3341,6 +3407,12 @@ async function openMenu() {
     if (tb) { showTab(tb.dataset.tab); return; }
     const lb = e.target.closest('[data-lang]');
     if (lb) { if (lb.dataset.lang !== LANG) { setLanguage(lb.dataset.lang); openMenu(); } return; }
+    const gb = e.target.closest('[data-boost]');
+    if (gb) {
+      setBoost(Number(gb.dataset.boost));
+      d.querySelectorAll('[data-boost]').forEach((x) => { x.classList.toggle('sel', x === gb); x.setAttribute('aria-checked', x === gb); });
+      return;
+    }
     const b = e.target.closest('[data-set]');
     if (!b) return;
     switch (b.dataset.set) {
