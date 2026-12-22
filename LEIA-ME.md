@@ -207,3 +207,8 @@ No Mac: Chrome (menu ⋮ → Transmitir, guardar e partilhar → Instalar págin
 - Um limitador segura os picos para o som não distorcer. Numa música que já venha muito alta de origem, o ganho nota-se
   menos e o som fica mais comprimido: usa o valor mais baixo que chegue.
 - Em **Não**, o som sai exatamente como antes (não passa pelo limitador).
+
+## Ganho por pad (v1.4.2)
+- No editor do pad, por baixo do Volume, a barra **Ganho** (0 a **+6 dB**) põe só essa música mais forte. Começa em 0 em
+  todos os pads, pode mudar-se com a música a tocar e, com vários pads selecionados, aplica-se a todos.
+- Soma-se ao **Ganho extra** das Definições (no máximo +12 dB ao todo), com o mesmo limitador a proteger o som.

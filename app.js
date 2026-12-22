@@ -10,8 +10,8 @@
 
 // ---------- Constantes ----------
 
-const APP_VERSION = 91;        // n.º interno: aumentar junto com CACHE em sw.js a cada versão publicada
-const APP_LABEL = '1.4.1';      // versão visível: cada número vai de 0 a 9 (1.0.9 → 1.1.0 … 1.9.9 → 2.0.0)
+const APP_VERSION = 92;        // n.º interno: aumentar junto com CACHE em sw.js a cada versão publicada
+const APP_LABEL = '1.4.2';      // versão visível: cada número vai de 0 a 9 (1.0.9 → 1.1.0 … 1.9.9 → 2.0.0)
 
 const COLORS = {
   red: '#e5484d', orange: '#f76b15', yellow: '#d39b0b', green: '#30a46c', teal: '#12a594',
@@ -43,6 +43,7 @@ const state = { version: 3, pads: [], setlists: [], masterVolume: 1, padSizeIdx:
 
 // Ganho extra à saída (⋯ → Definições), em dB. 0 = desligado: o som sai sem passar pelo limitador.
 const BOOSTS = [0, 2, 4, 6];
+const PAD_GAIN_MAX = 6; // ganho máximo de cada pad (dB); soma-se ao ganho extra geral
 // Tamanho dos pads: 3 passos mais pequenos (até 50%), o normal (1) e 4 maiores (até ao dobro).
 const PAD_SIZES = [0.5, 0.67, 0.83, 1, 1.25, 1.5, 1.75, 2];
 const PAD_SIZE_NORMAL = 3;
@@ -170,6 +171,7 @@ function normalize() {
   for (const p of state.pads) {
     if (p.speed == null) p.speed = 1;
     if (p.pitch == null) p.pitch = 0;
+    if (p.gainDb == null) p.gainDb = 0;
     if (p.autoPlay == null) p.autoPlay = false;
     if (p.autoGap == null) p.autoGap = DEFAULT_GAP; // intervalo padrão do auto-play
     if (p.xfadeTime == null) p.xfadeTime = DEFAULT_XFADE;
@@ -216,7 +218,7 @@ function makePad(name, fileId, duration, sourceName = '', fileSize = 0) {
   return {
     id: uid(), name, fileId, duration, sourceName, fileSize,
     color: DEFAULT_COLOR,
-    volume: 1, startTime: 0, loop: false, fadeIn: 0, fadeOut: DEFAULT_FADE,
+    volume: 1, gainDb: 0, startTime: 0, loop: false, fadeIn: 0, fadeOut: DEFAULT_FADE,
     speed: 1, pitch: 0, autoPlay: false, autoGap: DEFAULT_GAP, crowdVolume: CROWD_DEFAULT, crossfade: false, xfadeTime: DEFAULT_XFADE,
   };
 }
@@ -915,7 +917,30 @@ function buildBoost(from) {
   dry.gain.value = on ? 0 : 1;
   wet.gain.value = on ? 1 : 0;
   pre.gain.value = 10 ** (state.boostDb / 20);
-  audio.boost = { dry, wet, pre };
+  audio.boost = { dry, wet, pre, on };
+}
+
+/**
+ * Escolhe o caminho da saída: pelo limitador se houver ganho geral ou se algum pad ativo tiver
+ * ganho próprio; senão, direto. Num arranque sem outra música a tocar a troca é imediata (secs = 0).
+ */
+function routeBoost(secs) {
+  const b = audio.boost;
+  if (!b || !audio.ctx) return;
+  const on = state.boostDb > 0 || [...audio.voices.keys()].some((id) => padGainDb(padById(id)) > 0);
+  if (on === b.on) return;
+  b.on = on;
+  rampBoost(b.dry.gain, on ? 0 : 1, secs);
+  rampBoost(b.wet.gain, on ? 1 : 0, secs);
+}
+
+function rampBoost(p, value, secs) {
+  const t = audio.ctx.currentTime;
+  try {
+    p.cancelScheduledValues(0);
+    p.setValueAtTime(secs > 0 ? p.value : value, t);
+    if (secs > 0) p.linearRampToValueAtTime(value, t + secs);
+  } catch { p.value = value; }
 }
 
 /** Muda o ganho extra (também com música a tocar: transição curta, sem estalos). */
@@ -925,15 +950,8 @@ function setBoost(db) {
   save();
   const b = audio.boost;
   if (!b || !audio.ctx) return;
-  const on = db > 0;
-  const t = audio.ctx.currentTime;
-  for (const [p, value] of [[b.pre.gain, 10 ** (db / 20)], [b.dry.gain, on ? 0 : 1], [b.wet.gain, on ? 1 : 0]]) {
-    try {
-      p.cancelScheduledValues(0);
-      p.setValueAtTime(p.value, t);
-      p.linearRampToValueAtTime(value, t + 0.1);
-    } catch { p.value = value; }
-  }
+  rampBoost(b.pre.gain, 10 ** (db / 20), 0.1);
+  routeBoost(0.1);
 }
 
 function acquireSlot(avoid = null) {
@@ -1159,6 +1177,7 @@ async function playPad(pad, sid = null, opts = {}) {
     applyCrowdEq(voice, pad, 0);       // saída reutilizada: equalizador normal (ou Público, ao retomar)
     const g = slot.gain.gain;
     setGain(g, 0);
+    routeBoost(xfLive.length ? 0.1 : 0);
     startSource(voice, voice.seekTo);
     voice.started = true;
     if (xfLive.length) {
@@ -1460,7 +1479,8 @@ function crowdEq(pad) {
 }
 
 /** Volume que o pad deve ter agora (normal, ou com o modo Público). */
-const targetVolume = (v, pad) => (pad ? pad.volume : 1) * (v && v.crowd ? crowdEq(pad).level : 1);
+const padGainDb = (pad) => clamp(Number(pad && pad.gainDb) || 0, 0, PAD_GAIN_MAX);
+const targetVolume = (v, pad) => (pad ? pad.volume * 10 ** (padGainDb(pad) / 20) : 1) * (v && v.crowd ? crowdEq(pad).level : 1);
 
 /** Põe o equalizador da saída no modo Público (ou normal), com transição de `secs`. */
 function applyCrowdEq(v, pad, secs) {
@@ -1598,6 +1618,7 @@ function stopAllNow() {
 function updateLiveVolume(pad) {
   const v = audio.voices.get(pad.id);
   if (!v || v.stopping || !audio.ctx) return;
+  routeBoost(0.1);
   if (audio.ctx.currentTime < v.fadeUntil) return;
   const g = v.slot.gain.gain;
   setGain(g, targetVolume(v, pad));
@@ -2862,6 +2883,7 @@ function openEditor(padId, ctx, group = null) {
           ${COLOR_KEYS.map((k) => `<button type="button" class="swatch ${!mixed('color') && pad.color === k ? 'sel' : ''}" data-color="${k}" style="--c:${COLORS[k]}" aria-label="${k}"></button>`).join('')}
         </div></div>
         <label class="field"><span>Volume</span>${range('volume', 0, 100, 1, Math.round(pad.volume * 100))}</label>
+        <label class="field" title="${T('Põe esta música mais forte do que o volume a 100%. Soma-se ao Ganho extra das Definições.', 'Makes this song louder than the volume at 100%. Adds to the Extra gain in Settings.')}"><span>${T('Ganho', 'Gain')}</span>${range('gainDb', 0, PAD_GAIN_MAX, 1, padGainDb(pad))}</label>
         <label class="field" title="${T('Modo Público (toque no pad a tocar): os graves mantêm-se e os médios e agudos descem, para abrir espaço às vozes do público. Mais à esquerda = desce mais.', 'Crowd mode (tap the playing pad): the bass stays and the mids and highs drop, to make room for the audience singing. Further left = drops more.')}"><span>${T('Público', 'Crowd')}</span>${range('crowdVolume', 3, 100, 1, Math.round(crowdLevel(pad) * 100))}</label>
         <div class="field fx-row">
           <span class="inline grow spd-group"><span class="lbl">${T('Velocidade', 'Speed')}</span>
@@ -2911,6 +2933,7 @@ function openEditor(padId, ctx, group = null) {
   const outputs = () => {
     const out = (k, txt) => { d.querySelector(`[data-out="${k}"]`).textContent = mixed(k) ? T('vários', 'mixed') : txt; };
     out('volume', Math.round(pad.volume * 100) + '%');
+    out('gainDb', (padGainDb(pad) > 0 ? '+' : '') + padGainDb(pad) + ' dB');
     out('crowdVolume', `${T('médios', 'mids')} ${Math.round(crowdEq(pad).mid)} dB`);
     out('speed', Math.round((pad.speed || 1) * 100) + '%');
     const pt = Number(pad.pitch) || 0;
@@ -2964,6 +2987,7 @@ function openEditor(padId, ctx, group = null) {
     switch (t.name) {
       case 'name': pad.name = t.value; break;
       case 'volume': pad.volume = Number(t.value) / 100; pads.forEach(updateLiveVolume); break;
+      case 'gainDb': pad.gainDb = Number(t.value); pads.forEach(updateLiveVolume); break;
       case 'speed':
         if (live()) { t.value = Math.round((pad.speed || 1) * 100); return; }
         pad.speed = Number(t.value) / 100;
@@ -3179,7 +3203,7 @@ function helpHTML() {
       ['Tap a paused pad', 'Resumes where it stopped.'],
       ['Tap during a fade-out', 'Reverts the fade: the volume goes back to where it was and the song carries on.'],
       ['Tap an amber pad', 'The same song is playing in another setlist: takes you there.'],
-      ['Long press', 'Opens the pad editor (name, colour, volume, Crowd, speed, pitch, auto-play, start, fades…).'],
+      ['Long press', 'Opens the pad editor (name, colour, volume, gain, Crowd, speed, pitch, auto-play, start, fades…).'],
       ['Pad with cross-fade', 'Option in the editor (with length). If you play it while another song is playing, it comes in over it with a cross-fade instead of cutting it. With “Auto-start”, it comes in before the previous one ends (ignoring the silence at the end).'],
       ['Speed and pitch', 'Changed in the editor with the pad stopped; the new version is calculated before playing, in high quality.'],
       ['Accidental double tap', 'Two taps less than 0.7 s apart count as one.'],
@@ -3209,7 +3233,7 @@ function helpHTML() {
     sec('Top bar', [
       ['Tabs', 'Setlists, with number of songs and duration. The green light on a tab shows where something is playing.'],
       ['− ▦ +', 'Pad size.'],
-      ['🔊', 'Master volume. If 100% is not enough, ⋯ → Settings → Extra gain adds 2, 4 or 6 dB.'],
+      ['🔊', 'Master volume. If 100% is not enough, ⋯ → Settings → Extra gain adds 2, 4 or 6 dB to every song. For a single song, use Gain in the pad editor (up to 6 dB); the two add up.'],
       ['✎ Edit', 'Edit mode: tap opens the editor; hold and drag reorders pads and tabs. The circle in the corner of each pad selects several: with pads selected, tapping one of them (or “Options…”) opens the same pad editor, applied to all (what differs shows as “mixed”), with move, copy and remove.'],
       ['⟳ Update', 'Appears when there is a new version (only updates with nothing playing).'],
     ]),
@@ -3233,7 +3257,7 @@ function helpHTML() {
       ['Toque no pad em pausa', 'Retoma no ponto onde parou.'],
       ['Toque durante o fade-out', 'Reverte o fade: o volume volta ao que estava e a música continua.'],
       ['Toque num pad âmbar', 'A mesma música está a tocar noutra setlist: vai até ela.'],
-      ['Toque longo', 'Abre o editor do pad (nome, cor, volume, Público, velocidade, tom, auto-play, início, fades…).'],
+      ['Toque longo', 'Abre o editor do pad (nome, cor, volume, ganho, Público, velocidade, tom, auto-play, início, fades…).'],
       ['Pad com cross-fade', 'Opção no editor (com duração). Ao tocá-lo com outra música a tocar, entra por cima dela com cross-fade em vez de a cortar. Com “Arrancar sozinho”, entra antes do fim da anterior (ignora o silêncio final).'],
       ['Velocidade e tom', 'Mudam-se no editor com o pad parado; a versão nova é calculada antes de tocar, com alta qualidade.'],
       ['Duplo toque sem querer', 'Dois toques em menos de 0,7 s contam como um só.'],
@@ -3263,7 +3287,7 @@ function helpHTML() {
     sec('Barra de cima', [
       ['Separadores', 'Setlists, com nº de músicas e duração. A luz verde no separador mostra onde está a tocar.'],
       ['− ▦ +', 'Tamanho dos pads.'],
-      ['🔊', 'Volume geral. Se 100% não chegar, ⋯ → Definições → Ganho extra soma 2, 4 ou 6 dB.'],
+      ['🔊', 'Volume geral. Se 100% não chegar, ⋯ → Definições → Ganho extra soma 2, 4 ou 6 dB a todas as músicas. Para uma só música, usa o Ganho no editor do pad (até 6 dB); os dois somam-se.'],
       ['✎ Editar', 'Modo edição: toque abre o editor; manter e arrastar muda a ordem dos pads e dos separadores. O círculo no canto de cada pad seleciona vários: com pads selecionados, tocar num deles (ou em “Opções…”) abre o mesmo editor de um pad, aplicado a todos (o que difere aparece como “vários”), com mover, copiar e retirar.'],
       ['⟳ Atualizar', 'Aparece quando há uma versão nova (só atualiza com nada a tocar).'],
     ]),
